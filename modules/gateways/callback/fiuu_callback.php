@@ -59,15 +59,19 @@ else
 	curl_setopt($ch, CURLOPT_HEADER , 1 );
 	curl_setopt($ch, CURLINFO_HEADER_OUT , TRUE );
 	curl_setopt($ch, CURLOPT_RETURNTRANSFER , 1 );
-	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER , FALSE);
+	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER , TRUE);
 	$result = curl_exec( $ch );
 	curl_close( $ch );
 }
  
-  $key0 = md5($tranID.$orderid.$status.$domain.$amount.$currency);
+  $key0 = md5($transid.$orderid.$status.$domain.$amount.$currency);
   $key1 = md5($paydate.$domain.$key0.$appcode.$passwd);
 
   if ( $skey != $key1 ) $status = -1;
+
+  // A Secret Key is required to verify the payment result
+  $secretKeyMissing = trim((string) $passwd) == '';
+  if ( $secretKeyMissing ) $status = -1;
 
  $viewinvoice = $CONFIG['SystemURL']."/viewinvoice.php?id=".$orderid;
  $clientarea = $CONFIG['SystemURL']."/clientarea.php?action=invoices";
@@ -88,34 +92,68 @@ if ($status=="00") {
 	exit();
     }
     
-    // --- BEGIN: Currency Conversion Fix ---
-    // Get the original WHMCS invoice total and user ID
-    $paymentAmount = $amount;
+    // --- BEGIN: Currency and amount check ---
+    // Same rule as the other Fiuu plugins: the result must match what the plugin sent.
+    // Sent: the invoice balance in the invoice currency, or converted by WHMCS to the
+    // gateway's "Convert To For Processing" currency.
+    $paidCurrency = strtoupper($currency);
+
+    if ($paidCurrency == "RM") {
+        $paidCurrency = "MYR";
+    }
+
+    $paidAmount = number_format((float) $amount, 2, '.', '');
+
     $invoiceResult = select_query("tblinvoices", "userid, total", array("id" => $invoiceid));
     $invoiceData = mysql_fetch_array($invoiceResult);
-    
-    if ($invoiceData) {
-        $invoiceTotal = $invoiceData['total'];
-        $userid = $invoiceData['userid'];
-        
-        // Find the client's currency configuration
-        $clientResult = select_query("tblclients", "currency", array("id" => $userid));
-        $clientData = mysql_fetch_array($clientResult);
-        
-        if ($clientData) {
-            $currencyResult = select_query("tblcurrencies", "code", array("id" => $clientData['currency']));
-            $currencyData = mysql_fetch_array($currencyResult);
-            
-            // Compare WHMCS invoice currency code vs Fiuu's returned currency
-            if ($currencyData && strtoupper($currencyData['code']) != strtoupper($currency)) {
-                // Fiuu converted the amount (e.g., from USD to MYR). 
-                // Since Fiuu confirms it was fully authorized ("00"), 
-                // we bypass the MYR amount and mark the exact original invoice balance as paid.
-                $paymentAmount = $invoiceTotal;
-            }
+
+    $clientResult = select_query("tblclients", "currency", array("id" => $invoiceData['userid']));
+    $clientData = mysql_fetch_array($clientResult);
+    $invoiceCurrencyId = $clientData['currency'];
+
+    $invoiceCurrencyResult = select_query("tblcurrencies", "code", array("id" => $invoiceCurrencyId));
+    $invoiceCurrencyData = mysql_fetch_array($invoiceCurrencyResult);
+    $invoiceCurrencyCode = strtoupper($invoiceCurrencyData['code']);
+
+    $paidResult = select_query("tblaccounts", "SUM(amountin), SUM(amountout)", array("invoiceid" => $invoiceid));
+    $paidData = mysql_fetch_array($paidResult);
+    $balance = round($invoiceData['total'] - $paidData[0] + $paidData[1], 2);
+
+    if ($invoiceCurrencyCode == $paidCurrency) {
+        // Sent in the invoice currency: the amount must match exactly
+        $expectedCurrency = $invoiceCurrencyCode;
+        $expectedAmount = number_format($balance, 2, '.', '');
+        $allowance = 0;
+    } else {
+        $convertToResult = select_query("tblcurrencies", "id, code", array("id" => $GATEWAY['convertto']));
+        $convertToData = mysql_fetch_array($convertToResult);
+        $convertToCode = $convertToData ? strtoupper($convertToData['code']) : '';
+
+        if ($convertToCode != $paidCurrency) {
+            // A currency the plugin never sent: do not record a payment
+            logTransaction($GATEWAY["name"], $_POST, "Unsuccessful - currency mismatch (expected ".$invoiceCurrencyCode.($convertToCode ? " or ".$convertToCode : "").", received ".$paidCurrency.")");
+            header('Location: '.$viewinvoice);
+            exit();
         }
+
+        // Sent in the "Convert To For Processing" currency: allow 1% for exchange rate rounding
+        $expectedCurrency = $convertToCode;
+        $expectedAmount = number_format(convertCurrency($balance, $invoiceCurrencyId, $convertToData['id']), 2, '.', '');
+        $allowance = $expectedAmount * 0.01;
     }
-    // --- END: Currency Conversion Fix ---
+
+    $difference = abs($paidAmount - $expectedAmount);
+
+    if ($difference > $allowance + 0.001) {
+        // Paid amount does not match the invoice balance: do not record a payment
+        logTransaction($GATEWAY["name"], $_POST, "Unsuccessful - amount mismatch (expected ".$expectedCurrency." ".$expectedAmount.", received ".$paidCurrency." ".$paidAmount.")");
+        header('Location: '.$viewinvoice);
+        exit();
+    }
+
+    // Result matches what was sent: record the invoice balance, in the invoice currency
+    $paymentAmount = $balance;
+    // --- END: Currency and amount check ---
     
     // Initialize $fee explicitly to prevent PHP uninitialized variable warnings 
     $fee = 0;
@@ -126,7 +164,7 @@ if ($status=="00") {
 		
 } else {
 	# Unsuccessful
-    logTransaction($GATEWAY["name"],$_POST,"Unsuccessful");
+    logTransaction($GATEWAY["name"],$_POST,$secretKeyMissing ? "Unsuccessful - Secret Key is not set" : "Unsuccessful");
     header('Location: '.$clientarea);
 }
 
