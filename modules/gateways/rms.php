@@ -5,7 +5,7 @@ function rms_config() {
      "FriendlyName" => array("Type" => "System", "Value"=>"Fiuu Online Payment"),
      "merchantid" => array("FriendlyName" => "Fiuu Merchant ID", "Type" => "text", "Size" => "20", ),
      "verifykey" => array("FriendlyName" => "Fiuu Verify Key", "Type" => "text", "Size" => "20", ),
-     "secretkey" => array("FriendlyName" => "Fiuu Secret Key", "Type" => "text", "Size" => "20", ),
+     "secretkey" => array("FriendlyName" => "Fiuu Secret Key", "Type" => "text", "Size" => "20", "Description" => "Required. Payment results are rejected while this is empty."),
 	 "extended_vcode" => array("FriendlyName" => "Enable Fiuu Extended Vcode", "Type" => "checkbox" )    
     );
 	return $configarray;

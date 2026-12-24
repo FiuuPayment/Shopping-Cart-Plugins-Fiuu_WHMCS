@@ -69,6 +69,10 @@ else
 
   if ( $skey != $key1 ) $status = -1;
 
+  // A Secret Key is required to verify the payment result
+  $secretKeyMissing = trim((string) $passwd) == '';
+  if ( $secretKeyMissing ) $status = -1;
+
  $viewinvoice = $CONFIG['SystemURL']."/viewinvoice.php?id=".$orderid;
  $clientarea = $CONFIG['SystemURL']."/clientarea.php?action=invoices";
 
@@ -160,7 +164,7 @@ if ($status=="00") {
 		
 } else {
 	# Unsuccessful
-    logTransaction($GATEWAY["name"],$_POST,"Unsuccessful");
+    logTransaction($GATEWAY["name"],$_POST,$secretKeyMissing ? "Unsuccessful - Secret Key is not set" : "Unsuccessful");
     header('Location: '.$clientarea);
 }
 
